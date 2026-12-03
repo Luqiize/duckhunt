@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Voxel Duck Hunt VR</title>
+  <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+  <style>
+    body { margin: 0; overflow: hidden; font-family: monospace; }
+    #start-overlay {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.9);
+      color: #fff; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; z-index: 9999;
+      text-align: center; padding: 20px;
+    }
+    #start-btn {
+      margin-top: 20px; padding: 16px 36px; font-size: 20px; font-weight: bold;
+      background: #22c55e; color: #052e16; border: none; border-radius: 8px;
+      cursor: pointer; font-family: monospace; box-shadow: 0 4px 0 #15803d;
+    }
+    #start-btn:active { transform: translateY(2px); box-shadow: 0 2px 0 #15803d; }
+    .hint { max-width: 420px; color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-top: 12px; }
+  </style>
+</head>
+<body>
+
+  <div id="start-overlay">
+    <h1>VOXEL DUCK HUNT VR</h1>
+    <p class="hint">
+      1. Kliknij START (odblokuje dźwięk i żyroskop).<br>
+      2. Kliknij ikonę gogli VR w prawym dolnym rogu, aby włączyć tryb <b>Side-by-Side</b>.<br>
+      3. Patrz na kaczkę przez chwilę, by strzelić. Spójrz w dół na skrzynkę, by przeładować.
+    </p>
+    <button id="start-btn">START GRY</button>
+  </div>
+
+  <a-scene vr-mode-ui="enabled: true" renderer="antialias: true; colorManagement: true">
+    <!-- Niebo i oświetlenie -->
+    <a-sky color="#60a5fa"></a-sky>
+    <a-light type="ambient" color="#ffffff" intensity="0.65"></a-light>
+    <a-light type="directional" color="#fffbeb" intensity="0.9" position="12 24 10"></a-light>
+
+    <!-- Ziemia i staw -->
+    <a-box position="0 -0.5 0" width="80" height="1" depth="80" color="#4ade80"></a-box>
+    <a-box position="0 0.02 -12" width="14" height="0.05" depth="8" color="#38bdf8"></a-box>
+    <a-box position="0 0.01 -12" width="15" height="0.04" depth="9" color="#d97706"></a-box>
+
+    <!-- Kontener na świat voxelowy (generowany przez JS) -->
+    <a-entity id="world"></a-entity>
+
+    <!-- Kontener na kaczki i cząsteczki -->
+    <a-entity id="ducks-container"></a-entity>
+    <a-entity id="particles-container"></a-entity>
+
+    <!-- Pies wyskakujący zza krzaków -->
+    <a-entity id="voxel-dog" position="0 -1.6 -7.5" rotation="0 0 0"></a-entity>
+
+    <!-- Skrzynka z amunicją pod stopami gracza -->
+    <a-entity id="ammo-crate" class="clickable" position="0 0.3 -1.8" rotation="0 15 0">
+      <a-box width="0.8" height="0.5" depth="0.5" color="#92400e"></a-box>
+      <a-box width="0.84" height="0.08" depth="0.54" position="0 0.22 0" color="#78350f"></a-box>
+      <a-box width="0.84" height="0.08" depth="0.54" position="0 -0.22 0" color="#78350f"></a-box>
+      <!-- Złote naboje na wierzchu -->
+      <a-cylinder position="-0.15 0.32 0" radius="0.04" height="0.16" color="#ef4444"></a-cylinder>
+      <a-cylinder position="0 0.32 0" radius="0.04" height="0.16" color="#ef4444"></a-cylinder>
+      <a-cylinder position="0.15 0.32 0" radius="0.04" height="0.16" color="#ef4444"></a-cylinder>
+      <a-text value="PRZELADUJ" align="center" position="0 0.65 0" width="3" color="#fef08a"></a-text>
+    </a-entity>
+
+    <!-- Gracz i Kamera VR -->
+    <a-entity id="rig" position="0 1.6 0">
+      <a-camera look-controls="magicWindowTrackingEnabled: true">
+        <!-- Celownik Gaze-Lock -->
+        <a-cursor
+          id="reticle"
+          fuse="true"
+          fuse-timeout="450"
+          raycaster="objects: .clickable; far: 60"
+          geometry="primitive: ring; radiusInner: 0.015; radiusOuter: 0.028"
+          material="color: #ffffff; shader: flat; opacity: 0.9"
+          animation__fusing="property: scale; startEvents: fusing; from: 1 1 1; to: 0.45 0.45 0.45; dur: 450; easing: linear"
+          animation__fusingcolor="property: material.color; startEvents: fusing; from: #ffffff; to: #ef4444; dur: 450"
+          animation__reset="property: scale; startEvents: mouseleave; to: 1 1 1; dur: 120"
+          animation__resetcolor="property: material.color; startEvents: mouseleave; to: #ffffff; dur: 120">
+        </a-cursor>
+
+        <!-- Subtelny HUD w przestrzeni 3D (widoczny poprawnie w Side-by-Side) -->
+        <a-entity position="0 -0.42 -1.2">
+          <a-plane width="0.75" height="0.14" color="#0f172a" opacity="0.7"></a-plane>
+          <a-text id="hud-score" value="PKT: 0" position="-0.32 0 0.01" width="1.4" color="#4ade80"></a-text>
+          <a-text id="hud-ammo" value="NABOJE: |||" position="0.02 0 0.01" width="1.4" color="#facc15"></a-text>
+        </a-entity>
+      </a-camera>
+    </a-entity>
+  </a-scene>
+
+  <script>
+    // --- STAN GRY ---
+    let audioCtx = null;
+    let gameRunning = false;
+    let score = 0;
+    let ammo = 3;
+    const maxAmmo = 3;
+    const activeDucks = [];
+    let spawnTimer = null;
+
+    const ducksContainer = document.getElementById('ducks-container');
+    const particlesContainer = document.getElementById('particles-container');
+    const hudScore = document.getElementById('hud-score');
+    const hudAmmo = document.getElementById('hud-ammo');
+    const dogEl = document.getElementById('voxel-dog');
+
+    // --- SYNTEZATOR DŹWIĘKÓW RETRO (Web Audio API) ---
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
+
+    function playShot() {
+      if (!audioCtx) return;
+      const bufferSize = audioCtx.sampleRate * 0.25;
+      const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.05));
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 900;
+      noise.connect(filter).connect(audioCtx.destination);
+      noise.start();
+    }
+
+    function playEmptyClick() {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(180, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.06);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.06);
+    }
+
+    function playReload() {
+      if (!audioCtx) return;
+      [300, 480].forEach((freq, idx) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        const t = audioCtx.currentTime + idx * 0.1;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.2, t);
+        gain.gain.exponentialRampToValueAtTime(0.01, t + 0.09);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.09);
+      });
+    }
+
+    function playQuack() {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sawtooth';
+      const t = audioCtx.currentTime;
+      osc.frequency.setValueAtTime(420, t);
+      osc.frequency.linearRampToValueAtTime(280, t + 0.14);
+      gain.gain.setValueAtTime(0.12, t);
+      gain.gain.exponentialRampToValueAtTime(0.01, t + 0.16);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    }
+
+    function playHitFall() {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      const t = audioCtx.currentTime;
+      osc.frequency.setValueAtTime(700, t);
+      osc.frequency.exponentialRampToValueAtTime(150, t + 0.45);
+      gain.gain.setValueAtTime(0.2, t);
+      gain.gain.exponentialRampToValueAtTime(0.01, t + 0.45);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    }
+
+    function playDogLaugh() {
+      if (!audioCtx) return;
+      [350, 440, 350, 440].forEach((freq, i) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square';
+        const t = audioCtx.currentTime + i * 0.14;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.1, t);
+        gain.gain.exponentialRampToValueAtTime(0.01, t + 0.11);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.11);
+      });
+    }
+
+    // --- POMOCNIK DO BUDOWANIA VOXELI ---
+    function addBox(parent, pos, size, color, extraAttrs = {}) {
+      const box = document.createElement('a-box');
+      box.setAttribute('position', pos);
+      box.setAttribute('width', size[0]);
+      box.setAttribute('height', size[1]);
+      box.setAttribute('depth', size[2]);
+      box.setAttribute('color', color);
+      Object.entries(extraAttrs).forEach(([k, v]) => box.setAttribute(k, v));
+      parent.appendChild(box);
+      return box;
+    }
+
+    // --- GENEROWANIE ŚWIATA VOXELOWEGO ---
+    function buildWorld() {
+      const world = document.getElementById('world');
+
+      // Drzewa voxelowe wokół areny
+      const treePositions = [
+        [-14, -14], [-10, -20], [12, -16], [16, -10],
+        [-18, -4], [18, -2], [-6, -24], [6, -23]
+      ];
+      treePositions.forEach(([x, z]) => {
+        const tree = document.createElement('a-entity');
+        tree.setAttribute('position', `${x} 0 ${z}`);
+        addBox(tree, '0 1.8 0', [1.1, 3.6, 1.1], '#78350f'); // Pień
+        addBox(tree, '0 4.0 0', [3.6, 1.6, 3.6], '#15803d'); // Dolna korona
+        addBox(tree, '0 5.4 0', [2.6, 1.4, 2.6], '#16a34a'); // Środkowa korona
+        addBox(tree, '0 6.5 0', [1.4, 1.0, 1.4], '#22c55e'); // Czubek
+        world.appendChild(tree);
+      });
+
+      // Krzaki z przodu i po bokach (stąd wylatują kaczki)
+      for (let i = -7; i <= 7; i++) {
+        const angle = (i / 7) * 1.3; // łuk przed graczem
+        const dist = 8.5 + (Math.abs(i) % 2) * 1.5;
+        const x = Math.sin(angle) * dist;
+        const z = -Math.cos(angle) * dist;
+        const bush = document.createElement('a-entity');
+        bush.setAttribute('position', `${x} 0 ${z}`);
+        addBox(bush, '0 0.6 0', [2.2, 1.2, 1.6], '#166534');
+        addBox(bush, '0.6 0.9 0.2', [1.2, 1.0, 1.2], '#15803d');
+        addBox(bush, '-0.6 0.8 -0.1', [1.1, 0.9, 1.1], '#22c55e');
+        world.appendChild(bush);
+      }
+
+      // Chmury voxelowe na niebie
+      const clouds = [[-12, 14, -22], [10, 16, -25], [0, 18, -18], [-18, 12, -8], [18, 13, -10]];
+      clouds.forEach(([x, y, z]) => {
+        const c = document.createElement('a-entity');
+        c.setAttribute('position', `${x} ${y} ${z}`);
+        addBox(c, '0 0 0', [4.5, 1.0, 2.2], '#ffffff');
+        addBox(c, '0.8 0.7 0', [2.4, 0.9, 1.8], '#f8fafc');
+        addBox(c, '-1.0 0.5 0.2', [1.8, 0.7, 1.5], '#f1f5f9');
+        world.appendChild(c);
+      });
+
+      // Złożony model voxelowego psa
+      buildDog();
+    }
+
+    function buildDog() {
+      addBox(dogEl, '0 0.5 0', [0.9, 0.8, 0.7], '#b45309'); // Tułów
+      addBox(dogEl, '0 1.2 0.1', [0.85, 0.75, 0.8], '#d97706'); // Głowa
+      addBox(dogEl, '0 1.05 0.55', [0.45, 0.35, 0.35], '#fef3c7'); // Pysk
+      addBox(dogEl, '0 1.18 0.72', [0.16, 0.12, 0.1], '#111827'); // Nos
+      addBox(dogEl, '-0.48 1.35 0.05', [0.22, 0.55, 0.3], '#78350f'); // Lewe ucho
+      addBox(dogEl, '0.48 1.35 0.05', [0.22, 0.55, 0.3], '#78350f'); // Prawe ucho
+      addBox(dogEl, '-0.2 1.32 0.51', [0.14, 0.14, 0.05], '#ffffff'); // Lewe oko
+      addBox(dogEl, '0.2 1.32 0.51', [0.14, 0.14, 0.05], '#ffffff'); // Prawe oko
+      addBox(dogEl, '-0.2 1.32 0.54', [0.07, 0.07, 0.05], '#000000'); // Źrenica L
+      addBox(dogEl, '0.2 1.32 0.54', [0.07, 0.07, 0.05], '#000000'); // Źrenica P
+    }
+
+    function showDogLaugh() {
+      playDogLaugh();
+      dogEl.setAttribute('animation__up', 'property: position; to: 0 0.4 -7.5; dur: 350; easing: easeOutBack');
+      setTimeout(() => {
+        dogEl.setAttribute('animation__down', 'property: position; to: 0 -1.6 -7.5; dur: 350; easing: easeInQuad');
+      }, 1500);
+    }
+
+    // --- ZŁOŻONY MODEL VOXELOWEJ KACZKI ---
+    const DUCK_PALETTES = [
+      { body: '#78350f', head: '#15803d', wing: '#92400e', points: 100 }, // Krzyżówka
+      { body: '#1e3a8a', head: '#1d4ed8', wing: '#3b82f6', points: 150 }, // Niebieska (szybsza)
+      { body: '#991b1b', head: '#dc2626', wing: '#f87171', points: 200 }  // Czerwona (rzadka)
+    ];
+
+    function createVoxelDuck(palette) {
+      const duck = document.createElement('a-entity');
+      const model = document.createElement('a-entity');
+      duck.appendChild(model);
+
+      // Tułów (warstwowy)
+      addBox(model, '0 0 0', [0.7, 0.45, 0.95], palette.body);
+      addBox(model, '0 -0.15 0.05', [0.55, 0.2, 0.75], '#d6d3d1'); // Brzuch
+      addBox(model, '0 0.12 -0.55', [0.4, 0.25, 0.3], '#3f3f46'); // Ogon
+
+      // Szyja i biała obroża
+      addBox(model, '0 0.28 0.42', [0.34, 0.25, 0.34], '#ffffff');
+      addBox(model, '0 0.52 0.48', [0.42, 0.4, 0.44], palette.head); // Głowa
+
+      // Dziób
+      addBox(model, '0 0.48 0.8', [0.24, 0.12, 0.3], '#f97316');
+      addBox(model, '0 0.40 0.76', [0.2, 0.06, 0.24], '#ea580c');
+
+      // Oczy
+      addBox(model, '-0.22 0.58 0.56', [0.05, 0.12, 0.12], '#ffffff');
+      addBox(model, '0.22 0.58 0.56', [0.05, 0.12, 0.12], '#ffffff');
+      addBox(model, '-0.24 0.58 0.59', [0.04, 0.06, 0.06], '#000000');
+      addBox(model, '0.24 0.58 0.59', [0.04, 0.06, 0.06], '#000000');
+
+      // Łapki podkulone w locie
+      addBox(model, '-0.18 -0.28 -0.2', [0.1, 0.08, 0.25], '#f97316');
+      addBox(model, '0.18 -0.28 -0.2', [0.1, 0.08, 0.25], '#f97316');
+
+      // Animowane skrzydła (złożone z 2 segmentów każde)
+      const leftWing = document.createElement('a-entity');
+      leftWing.setAttribute('position', '-0.35 0.12 0');
+      leftWing.setAttribute('animation', 'property: rotation; from: 0 0 -35; to: 0 0 45; dir: alternate; loop: true; dur: 180; easing: easeInOutSine');
+      addBox(leftWing, '-0.35 0 0', [0.7, 0.1, 0.55], palette.wing);
+      addBox(leftWing, '-0.75 0 -0.05', [0.35, 0.08, 0.4], '#e5e7eb');
+      model.appendChild(leftWing);
+
+      const rightWing = document.createElement('a-entity');
+      rightWing.setAttribute('position', '0.35 0.12 0');
+      rightWing.setAttribute('animation', 'property: rotation; from: 0 0 35; to: 0 0 -45; dir: alternate; loop: true; dur: 180; easing: easeInOutSine');
+      addBox(rightWing, '0.35 0 0', [0.7, 0.1, 0.55], palette.wing);
+      addBox(rightWing, '0.75 0 -0.05', [0.35, 0.08, 0.4], '#e5e7eb');
+      model.appendChild(rightWing);
+
+      // Niewidzialny hitbox ułatwiający namierzanie wzrokiem w VR
+      const hitbox = document.createElement('a-sphere');
+      hitbox.setAttribute('radius', '1.15');
+      hitbox.setAttribute('material', 'opacity: 0; transparent: true');
+      hitbox.setAttribute('class', 'clickable');
+      duck.appendChild(hitbox);
+
+      return { duck, hitbox };
+    }
+
+    // --- EFEKT PIÓR PO TRAFIENIU ---
+    function spawnFeathers(pos, color) {
+      for (let i = 0; i < 8; i++) {
+        const p = document.createElement('a-box');
+        p.setAttribute('width', '0.15');
+        p.setAttribute('height', '0.15');
+        p.setAttribute('depth', '0.15');
+        p.setAttribute('color', i % 2 === 0 ? color : '#ffffff');
+        p.setAttribute('position', `${pos.x} ${pos.y} ${pos.z}`);
+        const tx = pos.x + (Math.random() - 0.5) * 3;
+        const ty = pos.y + (Math.random() - 0.5) * 3;
+        const tz = pos.z + (Math.random() - 0.5) * 3;
+        p.setAttribute('animation__pos', `property: position; to: ${tx} ${ty} ${tz}; dur: 600; easing: easeOutQuad`);
+        p.setAttribute('animation__scale', 'property: scale; to: 0 0 0; dur: 600');
+        particlesContainer.appendChild(p);
+        setTimeout(() => p.remove(), 650);
+      }
+    }
+
+    // --- LOGIKA KACZEK I STRZELANIA ---
+    function updateHUD() {
+      hudScore.setAttribute('value', `PKT: ${score}`);
+      const bars = '|'.repeat(ammo) + '.'.repeat(maxAmmo - ammo);
+      hudAmmo.setAttribute('value', `NABOJE: ${bars}`);
+      hudAmmo.setAttribute('color', ammo === 0 ? '#ef4444' : '#facc15');
+    }
+
+    function spawnDuck() {
+      if (!gameRunning || activeDucks.length >= 3) return;
+
+      const palette = DUCK_PALETTES[Math.floor(Math.random() * DUCK_PALETTES.length)];
+      const { duck, hitbox } = createVoxelDuck(palette);
+
+      // Start z losowego miejsca za krzakami
+      const startX = (Math.random() - 0.5) * 14;
+      const startZ = -10 - Math.random() * 6;
+      const speedMult = palette.points === 200 ? 1.35 : (palette.points === 150 ? 1.15 : 1.0);
+
+      const duckObj = {
+        el: duck,
+        pos: { x: startX, y: 1.2, z: startZ },
+        vel: {
+          x: (startX > 0 ? -1 : 1) * (2.2 + Math.random() * 2.0) * speedMult,
+          y: (1.4 + Math.random() * 1.2) * speedMult,
+          z: (Math.random() - 0.5) * 1.2
+        },
+        alive: true,
+        life: 0,
+        palette
+      };
+
+      duck.setAttribute('position', `${duckObj.pos.x} ${duckObj.pos.y} ${duckObj.pos.z}`);
+      ducksContainer.appendChild(duck);
+      activeDucks.push(duckObj);
+      playQuack();
+
+      // Strzał po namierzeniu wzrokiem (gaze-click)
+      hitbox.addEventListener('click', () => {
+        if (!duckObj.alive) return;
+        if (ammo <= 0) {
+          playEmptyClick();
+          return;
+        }
+        ammo--;
+        playShot();
+        playHitFall();
+        duckObj.alive = false;
+        hitbox.classList.remove('clickable');
+        score += palette.points;
+        updateHUD();
+        spawnFeathers(duckObj.pos, palette.body);
+      });
+    }
+
+    // Przeładowanie po spojrzeniu na skrzynkę
+    document.getElementById('ammo-crate').addEventListener('click', () => {
+      if (ammo < maxAmmo) {
+        ammo = maxAmmo;
+        playReload();
+        updateHUD();
+      }
+    });
+
+    // Główna pętla ruchu kaczek (60 FPS)
+    let lastTime = performance.now();
+    function gameLoop(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.1);
+      lastTime = now;
+
+      for (let i = activeDucks.length - 1; i >= 0; i--) {
+        const d = activeDucks[i];
+        d.life += dt;
+
+        if (d.alive) {
+          // Delikatne falowanie lotu
+          d.pos.x += d.vel.x * dt;
+          d.pos.y += (d.vel.y + Math.sin(d.life * 4) * 0.8) * dt;
+          d.pos.z += d.vel.z * dt;
+
+          // Odbicie od boków areny, żeby kaczka nie zniknęła od razu
+          if (Math.abs(d.pos.x) > 13) d.vel.x *= -1;
+          if (d.pos.z > -6 || d.pos.z < -20) d.vel.z *= -1;
+
+          // Obrót kaczki w kierunku lotu
+          const angleY = Math.atan2(d.vel.x, d.vel.z) * (180 / Math.PI);
+          d.el.setAttribute('position', `${d.pos.x} ${d.pos.y} ${d.pos.z}`);
+          d.el.setAttribute('rotation', `0 ${angleY} 0`);
+
+          // Kaczka uciekła za wysoko
+          if (d.pos.y > 14) {
+            d.el.remove();
+            activeDucks.splice(i, 1);
+            showDogLaugh();
+          }
+        } else {
+          // Trafiona kaczka spada i się kręci
+          d.pos.y -= 9.5 * dt;
+          d.el.setAttribute('position', `${d.pos.x} ${d.pos.y} ${d.pos.z}`);
+          const rot = d.el.getAttribute('rotation');
+          d.el.setAttribute('rotation', `${rot.x + 360 * dt} ${rot.y} ${rot.z + 200 * dt}`);
+
+          if (d.pos.y <= 0.2) {
+            d.el.remove();
+            activeDucks.splice(i, 1);
+          }
+        }
+      }
+      requestAnimationFrame(gameLoop);
+    }
+
+    // --- START ---
+    buildWorld();
+    updateHUD();
+
+    document.getElementById('start-btn').addEventListener('click', () => {
+      initAudio();
+      // Prośba o dostęp do żyroskopu na iOS 13+
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        DeviceOrientationEvent.requestPermission().catch(() => {});
+      }
+      document.getElementById('start-overlay').style.display = 'none';
+      gameRunning = true;
+      spawnDuck();
+      spawnTimer = setInterval(spawnDuck, 2600);
+      lastTime = performance.now();
+      requestAnimationFrame(gameLoop);
+    });
+  </script>
+</body>
+</html>
